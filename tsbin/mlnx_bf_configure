@@ -511,6 +511,11 @@ fi
 if [ -f /etc/mellanox/mlnx-bf.conf ]; then
 	. /etc/mellanox/mlnx-bf.conf
 fi
+# Source mlnx-ovs.conf here as well so that settings documented as
+# configurable from either file take effect before they are consumed.
+if [ -f /etc/mellanox/mlnx-ovs.conf ]; then
+	. /etc/mellanox/mlnx-ovs.conf
+fi
 IPSEC_FULL_OFFLOAD=${IPSEC_FULL_OFFLOAD:-"no"}
 LAG_HASH_MODE=${LAG_HASH_MODE:-"yes"}
 # On BF4, default to enabling eswitch multiport unless explicitly configured.
@@ -523,7 +528,13 @@ if [ -z "${ENABLE_ESWITCH_MULTIPORT}" ]; then
 		ENABLE_ESWITCH_MULTIPORT="no"
 	fi
 fi
-ENABLE_SD_MERGED_ESWITCH=${ENABLE_SD_MERGED_ESWITCH:-"auto"}
+# The default BF4 OVS layout is eswitch multiport with one bridge per
+# network port, also when the PFs are configured as a Socket Direct
+# group. The SD merged eswitch mode (single bridge on the SD group) is
+# opt-in for the flows that require it (e.g. SNAP), by setting
+# ENABLE_SD_MERGED_ESWITCH="yes" in /etc/mellanox/mlnx-bf.conf or
+# /etc/mellanox/mlnx-ovs.conf.
+ENABLE_SD_MERGED_ESWITCH=${ENABLE_SD_MERGED_ESWITCH:-"no"}
 SNAP_DMA_SF=${SNAP_DMA_SF:-"auto"}
 SNAP_DMA_SF_NUM=${SNAP_DMA_SF_NUM:-8000}
 SNAP_DMA_SF_MAC=${SNAP_DMA_SF_MAC:-""}
