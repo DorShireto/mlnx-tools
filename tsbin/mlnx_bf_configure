@@ -606,7 +606,7 @@ else
 fi
 info "MFT output: $mft_output"
 
-esw_multiport_device=""
+declare -A BF4_DEV_LAST_ECPF  # key=PCI link (domain:bus), value=last ECPF PCI BDF on that link
 num_of_devs_switchdev=0
 CX9_DEVICE_ID="0x1025"
 declare -A CX9_DEV_LAST_ECPF  # key=PCI domain:bus (physical CX-9), value=last ECPF PCI BDF on that device
@@ -710,8 +710,13 @@ if (is_smartnic_mode "$ctrl_dev"); then
 				CX9_DEV_LAST_ECPF[$cx9_dev]="$dev"
 			fi
 			if echo "$dev_id" | grep -qE "0xa2df"; then
-				# BF4 device — track for esw_multiport (SD or ASTRA N-S)
-				esw_multiport_device="$dev"
+				# BF4 device — track the last ECPF of each PCI link for
+				# esw_multiport (SD or ASTRA N-S). A SocketDirect BF4
+				# exposes ECPFs on two PCI links and each link forms its
+				# own multi-port eswitch LAG, so the parameter is set once
+				# per link, on its last ECPF (highest PCI function = LAG
+				# master) — the same scheme used for CX-9 SuperNICs below.
+				BF4_DEV_LAST_ECPF[${dev%:*}]="$dev"
 			fi
 		fi
 		if is_sd_mode ${dev}; then
@@ -843,13 +848,13 @@ create_snap_dma_sf()
 	# --- Identify the target ECPF on the 2nd PCI link ---
 	# a. List all switchdev ECPFs (ASTRA/HW multiplane excluded upstream)
 	# b. Find the PCI link (domain:bus) of each ECPF
-	# c. Find the PCI link of the designated mpesw LAG master ECPF
-	# d. Pick the first ECPF whose PCI link differs from the master's link
+	# c. Find the primary BF4 PCI link (lowest-sorted domain:bus)
+	# d. Pick the first ECPF whose PCI link differs from the primary link
 	# Selecting by PCI link does not depend on whether the mpesw LAG is
 	# already formed, so it works when SFs are created before esw_multiport
 	# is enabled.
 	#
-	# Fallback, only when no LAG master is designated:
+	# Fallback, only when no BF4 link is tracked:
 	# e. Find the RDMA device of each ECPF
 	# f. Eliminate ECPFs that have an RDMA device
 	# g. Eliminate ECPFs sharing the same PCI link as RDMA-bearing ECPFs
@@ -857,13 +862,13 @@ create_snap_dma_sf()
 	# Note: the fallback identifies the 2nd link only while the mpesw LAG
 	# is active (only then does the LAG slave lack its own RDMA device).
 	local target_ecpf=""
-	local dev pci_link master_link
+	local dev pci_link primary_link
 
-	if [ -n "$esw_multiport_device" ]; then
-		master_link=$(echo $esw_multiport_device | cut -d: -f1-2)
+	if [ ${#BF4_DEV_LAST_ECPF[@]} -gt 0 ]; then
+		primary_link=$(echo "${!BF4_DEV_LAST_ECPF[@]}" | tr ' ' '\n' | sort | head -1)
 		for dev in ${SWITCHDEV_DEVICES_LIST[@]}; do
 			pci_link=$(echo $dev | cut -d: -f1-2)
-			if [ "$pci_link" != "$master_link" ]; then
+			if [ "$pci_link" != "$primary_link" ]; then
 				target_ecpf=$dev
 				break
 			fi
@@ -1054,22 +1059,27 @@ fi
 #   only be formed once the SFs exist.
 #
 # In ASTRA mode, esw_multiport must be set on:
-# 1. The BF4 device (0xa2df) — for N-S multi-port eswitch (SD or Lupine dual-link)
+# 1. The last ECPF of EVERY BF4 PCI link (0xa2df) — for N-S multi-port eswitch
+#    (SD or Lupine dual-link); a SocketDirect BF4 has two PCI links and each
+#    forms its own LAG
 # 2. The last ECPF of EVERY CX-9 SuperNIC (0x1025) — for E-W multi-plane LAG,
 #    only when LAG_RESOURCE_ALLOCATION is PRE_ALLOCATION(1)
 # Both coexist on Grace in ASTRA configurations.
 
-# BF4 (N-S) esw_multiport
-if [ -n "$esw_multiport_device" ]; then
-	if [ "X${ENABLE_ESWITCH_MULTIPORT}" == "Xyes" ]; then
-		info "Enabling ESW Multiport on BF4 device $esw_multiport_device"
-		set_dev_param ${esw_multiport_device} esw_multiport 1 "ESW Multiport:"
-	else
-		if is_sd_mode ${esw_multiport_device}; then
-			info "Enabling ESW Multiport for SD device $esw_multiport_device"
-			set_dev_param ${esw_multiport_device} esw_multiport 1 "ESW Multiport:"
+# BF4 (N-S) esw_multiport — one per PCI link (last ECPF on each link = LAG master)
+if [ ${#BF4_DEV_LAST_ECPF[@]} -gt 0 ]; then
+	for bf4_link in $(echo "${!BF4_DEV_LAST_ECPF[@]}" | tr ' ' '\n' | sort); do
+		lag_master="${BF4_DEV_LAST_ECPF[$bf4_link]}"
+		if [ "X${ENABLE_ESWITCH_MULTIPORT}" == "Xyes" ]; then
+			info "Enabling ESW Multiport on BF4 ECPF $lag_master (link $bf4_link)"
+			set_dev_param ${lag_master} esw_multiport 1 "ESW Multiport:"
+		else
+			if is_sd_mode ${lag_master}; then
+				info "Enabling ESW Multiport for SD device $lag_master (link $bf4_link)"
+				set_dev_param ${lag_master} esw_multiport 1 "ESW Multiport:"
+			fi
 		fi
-	fi
+	done
 fi
 
 # CX-9 (E-W) esw_multiport — one per physical SuperNIC (last ECPF on each PCI domain:bus)
